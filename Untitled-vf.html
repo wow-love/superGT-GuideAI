@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GTカー 音声判定</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@1.3.1/dist/tf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/speech-commands@0.4.0/dist/speech-commands.min.js"></script>
+
+    <style>
+        body { font-family: "Helvetica Neue", Arial, sans-serif; text-align: center; background: #f4f7f6; margin: 0; padding: 20px; color: #333; }
+        h1 { margin-bottom: 20px; font-size: 1.8rem; }
+        
+        /* メインの結果表示エリア */
+        #result-box {
+            background: white; border-radius: 12px; padding: 40px 20px; margin: 20px auto;
+            max-width: 500px;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.1);
+            transition: transform 0.2s;
+        }
+        #main-label { font-size: 3rem; font-weight: 800; margin: 10px 0; line-height: 1.2; }
+        #sub-info { font-size: 1rem; color: #888; margin-top: 5px; }
+
+        /* エラー表示エリア（通常は非表示） */
+        #error-log {
+            display: none; text-align: left; background: #ffebee; color: #c62828;
+            border: 1px solid #ef9a9a; padding: 15px; margin: 20px auto; border-radius: 8px; max-width: 500px; font-size: 0.9rem;
+        }
+
+        /* スタートボタン */
+        button {
+            font-size: 1.1rem; padding: 12px 40px; background: #007bff; color: white;
+            border: none; border-radius: 30px; cursor: pointer; font-weight: bold;
+            box-shadow: 0 4px 6px rgba(0,123,255,0.3); transition: all 0.2s;
+        }
+        button:hover { background: #0056b3; transform: translateY(-2px); }
+        button:disabled { background: #b0bec5; cursor: not-allowed; transform: none; box-shadow: none; }
+
+        /* 確率バー */
+        .meter-container {
+            max-width: 500px; margin: 20px auto; text-align: left;
+        }
+        .meter-label { font-size: 0.9rem; font-weight: bold; margin-bottom: 5px; display: block; }
+        .meter-bg {
+            background: #e0e0e0; height: 12px; border-radius: 6px; overflow: hidden; position: relative;
+        }
+        .meter-fill {
+            height: 100%; width: 0%; transition: width 0.1s linear; border-radius: 6px;
+        }
+        #bar-500 { background: #ef5350; } /* GT500は赤 */
+        #bar-300 { background: #42a5f5; } /* GT300は青 */
+    </style>
+</head>
+<body>
+
+    <h1>🏎️ GTカー エンジン音判定</h1>
+
+    <div id="error-log"></div>
+    
+    <button type="button" id="start-btn" onclick="init()">判定スタート</button>
+    
+    <div id="result-box">
+        <div id="main-label">READY?</div>
+        <div id="sub-info">ボタンを押してマイクを許可してください</div>
+    </div>
+
+    <div class="meter-container">
+        <span class="meter-label" style="color:#d32f2f;">GT500 (Red)</span>
+        <div class="meter-bg"><div id="bar-500" class="meter-fill"></div></div>
+    </div>
+    <div class="meter-container">
+        <span class="meter-label" style="color:#1976d2;">GT300 (Blue)</span>
+        <div class="meter-bg"><div id="bar-300" class="meter-fill"></div></div>
+    </div>
+
+    <script type="text/javascript">
+        // ▼▼▼ 感度調整 ▼▼▼
+        const THRESHOLD_BOTH = 0.30; // 両方いる判定 (30%)
+        const THRESHOLD_SINGLE = 0.40; // 単独判定 (40%)
+        // ▲▲▲▲▲▲▲▲▲▲▲
+
+        let recognizer;
+
+        // エラー表示用関数
+        function showError(message, isCritical = true) {
+            const el = document.getElementById("error-log");
+            el.style.display = "block";
+            el.innerHTML = message;
+            if (isCritical) {
+                document.getElementById("start-btn").innerText = "エラー停止";
+                document.getElementById("start-btn").disabled = true;
+                document.getElementById("start-btn").style.background = "#b0bec5";
+                document.getElementById("main-label").innerText = "ERROR";
+                document.getElementById("main-label").style.color = "#c62828";
+            }
+        }
+
+        async function createModel() {
+            // 自動パス補正：現在のURLをベースにファイルの場所を決める
+            // これにより "./" のエラーを回避します
+            const baseUrl = window.location.href.substring(0, window.location.href.lastIndexOf('/') + 1);
+            const checkpointURL = baseUrl + "model.json";
+            const metadataURL = baseUrl + "metadata.json";
+
+            console.log("Loading model from:", checkpointURL);
+
+            try {
+                // 事前にファイルアクセス可否をチェック
+                const check = await fetch(checkpointURL);
+                if (!check.ok) throw new Error(`model.json が見つかりません (Status: ${check.status})`);
+
+                const recognizer = speechCommands.create(
+                    "BROWSER_FFT", undefined, checkpointURL, metadataURL);
+
+                await recognizer.ensureModelLoaded();
+                return recognizer;
+
+            } catch (e) {
+                // エラー内容を親切に翻訳
+                let msg = `<strong>システムエラー:</strong><br>${e.message}`;
+                
+                if (e.message.includes("404")) {
+                    msg = "<strong>【ファイルが見つかりません】</strong><br>model.json, metadata.json, weights.bin の3つが同じフォルダにあるか確認してください。";
+                } else if (e.message.includes("scheme") || e.message.includes("Failed to fetch")) {
+                    msg = "<strong>【セキュリティ制限】</strong><br>HTMLファイルを直接開いていませんか？<br>VS Codeの「Go Live」機能を使って開いてください。";
+                }
+                
+                showError(msg);
+                throw e;
+            }
+        }
+
+        async function init() {
+            const btn = document.getElementById("start-btn");
+            const mainLabel = document.getElementById("main-label");
+            const subInfo = document.getElementById("sub-info");
+
+            btn.disabled = true;
+            btn.innerText = "ロード中...";
+
+            try {
+                recognizer = await createModel();
+                const classLabels = recognizer.wordLabels(); // ラベル一覧取得
+                
+                // ラベルの位置を自動検索
+                const idxGT500 = classLabels.indexOf("gt500");
+                const idxGT300 = classLabels.indexOf("gt300");
+
+                if (idxGT500 === -1 || idxGT300 === -1) {
+                    throw new Error("モデル内に 'gt500' または 'gt300' というラベルが見つかりません。");
+                }
+
+                btn.innerText = "判定中...";
+                btn.style.background = "#43a047"; // 緑色に変更
+
+                // 判定ループ開始
+                recognizer.listen(result => {
+                    const scores = result.scores;
+                    const score500 = scores[idxGT500];
+                    const score300 = scores[idxGT300];
+
+                    // --- 判定ロジック ---
+                    if (score500 > THRESHOLD_BOTH && score300 > THRESHOLD_BOTH) {
+                        mainLabel.innerHTML = " 混戦中！";
+                        mainLabel.style.color = "#7b1fa2"; // 紫
+                        subInfo.innerHTML = "2クラスのGTカーがもつれ合っています";
+                    } else if (score500 > THRESHOLD_SINGLE) {
+                        mainLabel.innerHTML = "GT500";
+                        mainLabel.style.color = "#d32f2f"; // 赤
+                        subInfo.innerHTML = "GT500の走行音";
+                    } else if (score300 > THRESHOLD_SINGLE) {
+                        mainLabel.innerHTML = "GT300";
+                        mainLabel.style.color = "#1976d2"; // 青
+                        subInfo.innerHTML = "GT300の走行音";
+                    } else {
+                        mainLabel.innerHTML = "---";
+                        mainLabel.style.color = "#bdbdbd"; // グレー
+                        subInfo.innerHTML = "待機中 / ノイズ";
+                    }
+
+                    // メーター更新
+                    document.getElementById("bar-500").style.width = (score500 * 100) + "%";
+                    document.getElementById("bar-300").style.width = (score300 * 100) + "%";
+
+                }, {
+                    includeSpectrogram: false,
+                    probabilityThreshold: 0,
+                    invokeCallbackOnNoiseAndUnknown: true,
+                    overlapFactor: 0.50 
+                });
+
+            } catch (e) {
+                console.error(e);
+                if(document.getElementById("error-log").style.display === "none"){
+                    showError("<strong>初期化エラー:</strong><br>" + e.message);
+                }
+            }
+        }
+    </script>
+</body>
+</html>
